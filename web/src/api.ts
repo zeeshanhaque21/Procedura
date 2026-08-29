@@ -66,7 +66,7 @@ export const api = {
     }
     return (await res.json()) as JobRecord;
   },
-  /** Stage a reference image; the returned path goes into GenerateRequest.imagePath. */
+  /** Stage one reference image; collect returned paths in GenerateRequest.imagePaths. */
   upload: async (file: File): Promise<UploadResponse> => {
     const form = new FormData();
     form.append("file", file, file.name);

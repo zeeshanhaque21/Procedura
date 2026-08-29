@@ -51,7 +51,12 @@ import { resolveModel, DEFAULT_MODEL } from "../config/models.ts";
 import {
   generateImage, resolveImageModel, imageGenAvailable, imageGenDisabledReason,
 } from "../imagegen/images.ts";
-import { loadImageBase64 } from "../imagegen/resize.ts";
+import { MAX_REFERENCE_IMAGES } from "../config/reference-images.ts";
+import {
+  loadReferenceImages,
+  referenceParts as buildReferenceParts,
+  stageReferenceInputs,
+} from "./reference-images.ts";
 import { extractOpenscadCode } from "../scad/extract.ts";
 import { compileScad } from "../scad/compile.ts";
 import { timeStage, addStage } from "./stage-timer.ts";
@@ -394,8 +399,10 @@ export interface IncrementalDraftOpts {
   /** Model for the plan + per-part generation calls. Default = scad model. */
   scadModel?: string;
   imageModel?: string;
+  /** Reference images. The first is primary and is copied to image.png. */
+  inputImages?: string[];
   /** When set, skip image-gen and use this image file as the reference (copied
-   * to <outputDir>/image.png). Mirrors runDraft's `inputImage`. */
+   * to <outputDir>/image.png). Legacy single-image form. */
   inputImage?: string;
   /**
    * Text-only mode: generate from the prompt with NO reference image at all.
@@ -2276,19 +2283,21 @@ export async function runIncrementalDraft(
 
   try {
     // ── Stage A: image (provided input, generated, or skipped entirely) ──
+    let referencePaths = textOnly ? [] : stageReferenceInputs({
+      outputDir: outDir,
+      inputImages: opts.inputImages,
+      inputImage: opts.inputImage,
+    });
     if (textOnly) {
       // Nothing to do. Saying so explicitly matters because every later stage
       // reads the ABSENCE of image.png as the mode switch, and a silent skip
       // here would look identical to a failed image-gen in the log.
       log(`[inc-draft] TEXT-ONLY — no reference image will be generated or used`);
       emit("draft.image.skipped", { source: "text-only", bytes: 0 });
-    } else if (opts.inputImage) {
-      const src = resolve(opts.inputImage);
-      if (!existsSync(src)) throw new Error(`inputImage not found: ${src}`);
-      log(`[inc-draft] image-gen SKIPPED — using provided image ${src}`);
-      if (resolve(imagePath) !== src) copyFileSync(src, imagePath);
-      emit("draft.image.skipped", { source: src, bytes: fileSize(imagePath) });
-      log(`      image ok (provided, ${fileSize(imagePath)} bytes)`);
+    } else if (referencePaths.length > 0) {
+      log(`[inc-draft] image-gen SKIPPED - using ${referencePaths.length} provided image(s)`);
+      emit("draft.image.skipped", { sources: referencePaths, bytes: fileSize(imagePath) });
+      log(`      primary image ok (provided, ${fileSize(imagePath)} bytes)`);
     } else {
       // Image generation is opt-in. Refuse here rather than reaching for an
       // image API the user never configured.
@@ -2301,6 +2310,7 @@ export async function runIncrementalDraft(
       writeFileSync(join(outDir, "image_prompt.txt"), imagePrompt, "utf8");
       emit("draft.image.started", { model: imageModel, promptChars: imagePrompt.length });
       await genImage(imagePrompt, imagePath);
+      referencePaths = [imagePath];
       emit("draft.image.finished", { path: imagePath, bytes: fileSize(imagePath) });
       log(`      image ok (${fileSize(imagePath)} bytes)`);
     }
@@ -2313,24 +2323,29 @@ export async function runIncrementalDraft(
       log(`[inc-draft] multi-ref: SKIPPED — image generation is off ` +
           `(set PROCEDURA_IMAGE_MODEL to enable extra reference views)`);
     }
-    const extraRefs = canGenExtras ? wantExtraRefs : 0;
+    const extraRefs = Math.min(
+      canGenExtras ? wantExtraRefs : 0,
+      Math.max(0, MAX_REFERENCE_IMAGES - referencePaths.length),
+    );
+    if (extraRefs < wantExtraRefs && canGenExtras) {
+      log(`[inc-draft] multi-ref: capped at ${MAX_REFERENCE_IMAGES} total reference images`);
+    }
     if (!textOnly && refImageSize > 0) log(`[inc-draft] reference images normalized to ${refImageSize}px longest-side`);
-    const refImages: { label: string; b64: string }[] = textOnly ? [] : [
-      { label: "primary", b64: loadImageBase64(imagePath, refImageSize) },
-    ];
+    const refImages = textOnly ? [] : loadReferenceImages(referencePaths, refImageSize);
     for (let k = 0; k < extraRefs; k++) {
       if (opts.signal?.aborted) break;
-      const refPath = join(outDir, `image_ref${k + 2}.png`);
+      const refNumber = refImages.length + 1;
+      const refPath = join(outDir, `image_ref${refNumber}.png`);
       const viewPhrase = EXTRA_REF_VIEWS[k % EXTRA_REF_VIEWS.length]!;
       try {
-        log(`[inc-draft] multi-ref: generating extra ref ${k + 2} — ${viewPhrase}`);
+        log(`[inc-draft] multi-ref: generating extra ref ${refNumber} - ${viewPhrase}`);
         await genImage(buildExtraRefPrompt(text, viewPhrase), refPath);
-        refImages.push({ label: viewPhrase, b64: loadImageBase64(refPath, refImageSize) });
+        refImages.push(loadReferenceImages([refPath], refImageSize, [viewPhrase])[0]!);
       } catch (e) {
-        log(`[inc-draft] extra ref ${k + 2} gen failed: ${(e as Error).message} — skipping`);
+        log(`[inc-draft] extra ref ${refNumber} gen failed: ${(e as Error).message} - skipping`);
       }
     }
-    if (extraRefs > 0) {
+    if (refImages.length > 1) {
       log(`[inc-draft] multi-ref: attaching ${refImages.length} reference image(s) to plan + gen calls`);
       emit("draft.multiref.ready", { refCount: refImages.length });
     }
@@ -2345,33 +2360,14 @@ export async function runIncrementalDraft(
       if (refImages.length === 0) {
         return [{
           kind: "text",
-          text: "There is NO reference image for this object — the text description " +
+          text: "There is NO reference image for this object. The text description " +
                 "above is the complete and only specification. Do not describe or " +
                 "assume an image. Where the text is silent, choose what a competent " +
                 "engineer would build and keep it consistent with the parts already " +
                 "committed.",
         }];
       }
-      if (refImages.length === 1) {
-        return [
-          { kind: "text", text: `${header}:` },
-          { kind: "image", data: refImages[0]!.b64, mimeType: "image/png" },
-        ];
-      }
-      const parts: CanonicalPart[] = [{
-        kind: "text",
-        text: `${header} — ${refImages.length} views. View 1 is the PRIMARY, ` +
-          `authoritative reference (match it); the others are generated alternate ` +
-          `viewpoints for extra shape context:`,
-      }];
-      refImages.forEach((r, idx) => {
-        parts.push({
-          kind: "text",
-          text: idx === 0 ? `view ${idx + 1} (primary):` : `view ${idx + 1} (${r.label}):`,
-        });
-        parts.push({ kind: "image", data: r.b64, mimeType: "image/png" });
-      });
-      return parts;
+      return buildReferenceParts(header, refImages);
     };
 
     // ── Stage B: plan ───────────────────────────────────────────────────

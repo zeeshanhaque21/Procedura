@@ -37,8 +37,9 @@ const STATUS_LABEL: Record<JobStatus, string> = {
 /** The run's configuration as one plain sentence. */
 function describe(o: JobOptions): string {
   const bits: string[] = [];
+  const uploadedCount = o.imagePaths?.length ?? (o.imagePath ? 1 : 0);
   bits.push(o.oneShot ? "one-shot draft" : "part by part");
-  bits.push(o.imagePath ? "from your reference" : o.noImage ? "text only" : "with a generated reference");
+  bits.push(uploadedCount > 0 ? `from ${uploadedCount} reference ${uploadedCount === 1 ? "image" : "images"}` : o.noImage ? "text only" : "with a generated reference");
   if (o.contextRenders) bits.push("3D feedback");
   if (o.assembly) bits.push("assembly mates");
   if (o.maxSteps != null) bits.push(o.maxSteps === 0 ? "no refine" : `${o.maxSteps} refine ${o.maxSteps === 1 ? "cycle" : "cycles"}`);
@@ -231,7 +232,8 @@ interface Phase {
 function phasesOf(o: JobOptions, p: JobProgress | null, status: JobStatus): Phase[] {
   const out: Phase[] = [];
   const terminalFail = status === "failed" || status === "canceled" || status === "interrupted";
-  if (!o.noImage) out.push({ id: "reference", label: "Reference", detail: o.imagePath ? "yours" : "generated", done: !!p?.hasImage });
+  const uploadedCount = o.imagePaths?.length ?? (o.imagePath ? 1 : 0);
+  if (!o.noImage) out.push({ id: "reference", label: "Reference", detail: uploadedCount > 0 ? `${uploadedCount} yours` : "generated", done: !!p?.hasImage });
   if (o.oneShot) {
     out.push({ id: "build", label: "Draft", done: !!p?.draftReady });
   } else {

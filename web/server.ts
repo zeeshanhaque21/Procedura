@@ -33,6 +33,7 @@ import {
   trajectoryFiles,
 } from "./server/scan.ts";
 import { safeJoin, setTrustSymlinks } from "./server/safe.ts";
+import { validateUploadedReferencePaths } from "./server/references.ts";
 import { parseTrajectory } from "./server/trajectory.ts";
 import type {
   Capabilities,
@@ -384,21 +385,16 @@ async function handleGenerate(req: Request): Promise<Response> {
     if (body[k] === true) options[k] = true;
   }
   if (body.preset === "default" || body.preset === "best" || body.preset === "custom") options.preset = body.preset;
-  if (typeof body.imagePath === "string" && body.imagePath) {
-    // Only accept what /api/upload handed out: a file directly under _uploads.
-    const rel = body.imagePath.replace(/^[/\\]+/, "");
-    const abs = safeJoin(ROOT, rel);
-    if (!abs || !rel.startsWith("_uploads/") || rel.slice(9).includes("/") || !existsSync(abs)) {
-      return err("imagePath must reference a file returned by /api/upload");
-    }
-    options.imagePath = rel;
-  }
-  if (options.imagePath && options.noImage) return err("noImage and imagePath are contradictory");
+  const references = validateUploadedReferencePaths(ROOT, body.imagePath, body.imagePaths);
+  if (!references.ok) return err(references.error);
+  if (references.paths.length > 0) options.imagePaths = references.paths;
+  const hasImages = references.paths.length > 0;
+  if (hasImages && options.noImage) return err("noImage and imagePaths are contradictory");
   if (options.noImage && options.oneShot) return err("a one-shot draft needs a reference image");
   if (options.oneShot && (options.contextRenders || options.assembly)) {
     return err("3D feedback and assembly mates need the part-by-part draft");
   }
-  if (!options.imagePath && !options.noImage && !CAPABILITIES.imageGen) {
+  if (!hasImages && !options.noImage && !CAPABILITIES.imageGen) {
     if (options.oneShot) return err("no reference image and image generation is not configured");
     options.noImage = true; // mirrors the CLI: fall back to text-only
   }

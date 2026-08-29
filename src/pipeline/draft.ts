@@ -29,8 +29,9 @@
  *   thinking.txt          — model reasoning trace (if any)
  */
 
-import { mkdirSync, writeFileSync, readFileSync, existsSync, statSync, copyFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, existsSync, statSync } from "node:fs";
 import { join, resolve, dirname, basename } from "node:path";
+import { loadReferenceImages, referenceParts, stageReferenceInputs } from "./reference-images.ts";
 
 import { createHarness, applyAutoCache, createLLMClient } from "@harness/template";
 import type { ModelRef } from "@harness/template/types";
@@ -82,8 +83,10 @@ export interface DraftOpts {
   outputDir: string;
   scadModel?: string;
   imageModel?: string;
+  /** Reference images. The first is primary and is copied to image.png. */
+  inputImages?: string[];
   /** When set, skip image-gen and use this image file as the reference. The
-   *  file is copied to <outputDir>/image.png. SCAD-gen still runs against it. */
+   *  file is copied to <outputDir>/image.png. Legacy single-image form. */
   inputImage?: string;
   /** Persist the binary STL alongside the OBJ. Default false — the OBJ
    * deliverable is normalized; the STL stays in the internal build dir. */
@@ -195,17 +198,19 @@ export async function runDraft(opts: DraftOpts): Promise<DraftResult> {
 
   try {
     // ── Stage A: image (provided input, or generated) ───────────────────
-    if (opts.inputImage) {
+    let referencePaths = stageReferenceInputs({
+      outputDir: outDir,
+      inputImages: opts.inputImages,
+      inputImage: opts.inputImage,
+    });
+    if (referencePaths.length > 0) {
       // Skip image-gen: use the supplied reference image as-is. SCAD-gen below
       // still runs against it. This is how the benchmark feeds frozen images.
-      const src = resolve(opts.inputImage);
-      if (!existsSync(src)) throw new Error(`inputImage not found: ${src}`);
-      log(`[draft 1/3] image-gen SKIPPED — using provided image ${src}`);
-      if (resolve(imagePath) !== src) copyFileSync(src, imagePath);
+      log(`[draft 1/3] image-gen SKIPPED - using ${referencePaths.length} provided image(s)`);
       harness.bus.emit("draft.image.skipped", {
-        sessionId, source: src, bytes: fileSize(imagePath),
+        sessionId, sources: referencePaths, bytes: fileSize(imagePath),
       } as never);
-      log(`      image ok (provided, ${fileSize(imagePath)} bytes)`);
+      log(`      primary image ok (provided, ${fileSize(imagePath)} bytes)`);
     } else {
       // Image generation is opt-in. Refuse here rather than reaching for an
       // image API the user never configured.
@@ -225,6 +230,7 @@ export async function runDraft(opts: DraftOpts): Promise<DraftResult> {
         ...(opts.imageModel !== undefined ? { model: opts.imageModel } : {}),
         log,
       });
+      referencePaths = [imagePath];
       harness.bus.emit("draft.image.finished", {
         sessionId, path: imagePath, bytes: fileSize(imagePath),
       } as never);
@@ -232,14 +238,18 @@ export async function runDraft(opts: DraftOpts): Promise<DraftResult> {
     }
 
     // ── Stage B: SCAD-gen (compile-fix retry loop) ──────────────────────
+    const references = loadReferenceImages(
+      referencePaths,
+      Number(process.env["PROCEDURA_REFERENCE_IMAGE_MAX_SIZE"] ?? "1024"),
+    );
     const systemPrompt = readFileSync(SCAD_SYSTEM_PATH, "utf8");
     const baseUserText =
       "You have TWO inputs — both are authoritative.\n\n" +
       `=== INPUT 1: TEXT DESCRIPTION ===\n${text}\n\n` +
-      "=== INPUT 2: REFERENCE IMAGE ===\n" +
-      "A single clean isometric render of the object described above, " +
-      "attached below. Use the text for WHAT features must exist, and " +
-      "the image for HOW they look (proportions, placement, surface " +
+      "=== INPUT 2: REFERENCE IMAGES ===\n" +
+      "One or more views of the object described above are attached below. " +
+      "View 1 is primary. Use the text for WHAT features must exist, and " +
+      "the images for HOW they look (proportions, placement, surface " +
       "appearance).\n\n" +
       "TASK: Produce extremely-detailed parametric OpenSCAD code " +
       "following the L0..L3 detail mandate in your system prompt. " +
@@ -262,11 +272,9 @@ export async function runDraft(opts: DraftOpts): Promise<DraftResult> {
 
       // Record the user message in the session store so trajectory replay
       // can reconstruct exactly what the model was asked.
-      const imageB64 = readFileSync(imagePath).toString("base64");
       const userContent: CanonicalPart[] = [
         { kind: "text", text: userText },
-        { kind: "text", text: "Isometric render of the object:" },
-        { kind: "image", data: imageB64, mimeType: "image/png" },
+        ...referenceParts("Reference images of the object:", references),
       ];
       const userMsg = await harness.store.appendMessage({
         id: nextId("msg") as never,
@@ -420,7 +428,6 @@ export async function runDraft(opts: DraftOpts): Promise<DraftResult> {
     // fix them (typically: deepen overlaps or add struts). Up to N attempts;
     // a compile failure in a fix attempt reverts to the prior good SCAD.
     if (finalCompile && acceptedScad) {
-      const imageB64 = readFileSync(imagePath).toString("base64");
       const systemPrompt = readFileSync(SCAD_SYSTEM_PATH, "utf8");
 
       for (let cAttempt = 0; cAttempt <= ONE_SHOT_CONNECTIVITY_FIX_ATTEMPTS; cAttempt++) {
@@ -466,8 +473,8 @@ export async function runDraft(opts: DraftOpts): Promise<DraftResult> {
         const connUserText =
           "You have TWO inputs — both are authoritative.\n\n" +
           `=== INPUT 1: TEXT DESCRIPTION ===\n${text}\n\n` +
-          "=== INPUT 2: REFERENCE IMAGE ===\n" +
-          "A single clean isometric render of the object, attached below.\n\n" +
+          "=== INPUT 2: REFERENCE IMAGES ===\n" +
+          "One or more views of the object are attached below; view 1 is primary.\n\n" +
           "=== PRIOR ATTEMPT COMPILED BUT HAS DISCONNECTED FLOATERS ===\n" +
           `The SCAD compiles cleanly, but the resulting STL has ${conn.visibleFloaterCount} ` +
           `VISIBLE disconnected sub-bodies (each spans ≥ 1% of the model; worst spans ` +
@@ -503,8 +510,7 @@ export async function runDraft(opts: DraftOpts): Promise<DraftResult> {
         // Inner SCAD-gen retry (same shape as stage B's inner loop).
         const userContent: CanonicalPart[] = [
           { kind: "text", text: connUserText },
-          { kind: "text", text: "Isometric render of the object:" },
-          { kind: "image", data: imageB64, mimeType: "image/png" },
+          ...referenceParts("Reference images of the object:", references),
         ];
         let rawText = ""; let reasoning = "";
         let newScad = "";

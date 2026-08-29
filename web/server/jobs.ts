@@ -194,14 +194,18 @@ export class JobManager {
       writeFileSync(promptFile, job.prompt, "utf8");
       const args = ["run", "scripts/procedura.ts", "-o", outDir, "--prompt-file", promptFile];
       const o = job.options;
-      // Reference: an uploaded image is copied INTO the run dir first, so the
+      // References: uploaded images are copied INTO the run dir first, so the
       // run stays self-contained after _uploads is pruned.
-      if (o.imagePath) {
-        const src = join(this.opts.root, o.imagePath);
-        if (!existsSync(src)) throw new Error(`uploaded reference not found: ${o.imagePath}`);
-        const dst = join(outDir, `image_input${extname(src).toLowerCase() || ".png"}`);
-        copyFileSync(src, dst);
-        args.push("--image", dst);
+      const imagePaths = o.imagePaths?.length ? o.imagePaths : o.imagePath ? [o.imagePath] : [];
+      if (imagePaths.length > 0) {
+        for (const [index, imagePath] of imagePaths.entries()) {
+          const src = join(this.opts.root, imagePath);
+          if (!existsSync(src)) throw new Error(`uploaded reference not found: ${imagePath}`);
+          const suffix = index === 0 ? "" : `_${index + 1}`;
+          const dst = join(outDir, `image_input${suffix}${extname(src).toLowerCase() || ".png"}`);
+          copyFileSync(src, dst);
+          args.push("--image", dst);
+        }
       } else if (o.noImage) {
         args.push("--no-image");
       }
@@ -359,7 +363,7 @@ export class JobManager {
     const refineSteps = stepCount("_refine_steps");
 
     const terminal = job.status !== "running" && job.status !== "queued";
-    const wantRef = !o.noImage && !o.imagePath;
+    const wantRef = !o.noImage && !(o.imagePaths?.length || o.imagePath);
     // draft.obj is rewritten after EVERY committed part, so its existence does
     // not mean the draft is done — the part count does.
     const stillBuilding = !o.oneShot && planned > 0 && built < planned && refineSteps === 0 && !finalReady;
