@@ -48,8 +48,11 @@ export interface RunProceduraOpts {
   scadModel?: string;
   /** Model for image-gen. Default DEFAULT_IMAGE_MODEL. */
   imageModel?: string;
+  /** Reference images for the draft phase. The first is the primary image and
+   * is copied to <outputDir>/image.png for downstream compatibility. */
+  inputImages?: string[];
   /** When set, skip image-gen in the draft phase and use this image file as
-   *  the reference (copied to <outputDir>/image.png). SCAD-gen still runs. */
+   *  the reference. Legacy single-image form; prefer inputImages. */
   inputImage?: string;
   /** Text-only: generate with NO reference image at all. Skips image-gen in the
    *  draft; refine and paint follow automatically by detecting the absent
@@ -292,6 +295,7 @@ export async function runProcedura(opts: RunProceduraOpts): Promise<RunProcedura
           outputDir: outDir,
           ...(opts.scadModel !== undefined ? { scadModel: opts.scadModel } : {}),
           ...(opts.imageModel !== undefined ? { imageModel: opts.imageModel } : {}),
+          ...(opts.inputImages !== undefined ? { inputImages: opts.inputImages } : {}),
           ...(opts.inputImage !== undefined ? { inputImage: opts.inputImage } : {}),
           ...(opts.textOnly ? { textOnly: true } : {}),
           ...(opts.contextRenders ? { contextRenders: true } : {}),
@@ -313,6 +317,7 @@ export async function runProcedura(opts: RunProceduraOpts): Promise<RunProcedura
           outputDir: outDir,
           ...(opts.scadModel !== undefined ? { scadModel: opts.scadModel } : {}),
           ...(opts.imageModel !== undefined ? { imageModel: opts.imageModel } : {}),
+          ...(opts.inputImages !== undefined ? { inputImages: opts.inputImages } : {}),
           ...(opts.inputImage !== undefined ? { inputImage: opts.inputImage } : {}),
           exportStl,
           trajectorySink: writer.sink,

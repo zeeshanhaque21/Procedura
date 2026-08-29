@@ -10,6 +10,7 @@ import {
 } from "@phosphor-icons/react";
 
 import type { Capabilities, GenerateRequest, JobRecord, Preset, ServerInfo } from "../../shared/types.ts";
+import { MAX_REFERENCE_IMAGES } from "../../../src/config/reference-images.ts";
 import { api } from "../api.ts";
 import { ease, useMotion } from "../lib/motion.ts";
 import { Button, Disclosure, IconButton, Segmented, Sheet, cx } from "./ui.tsx";
@@ -61,8 +62,8 @@ export function Composer({ info, onClose, onCreated }: { info: ServerInfo | null
 
   const [prompt, setPrompt] = useState("");
   const [refMode, setRefMode] = useState<RefMode>("none");
-  const [file, setFile] = useState<File | null>(null);
-  const [preview, setPreview] = useState<string | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
+  const [previews, setPreviews] = useState<string[]>([]);
   const [pipeline, setPipeline] = useState<Pipeline>(() => DEFAULT_PIPELINE(defaultSteps));
   const [options, setOptions] = useState(false);
   const [model, setModel] = useState("");
@@ -97,28 +98,39 @@ export function Composer({ info, onClose, onCreated }: { info: ServerInfo | null
   };
 
   // ── reference ─────────────────────────────────────────────────────────────
-  const takeFile = useCallback((f: File | null | undefined) => {
-    if (!f || !f.type.startsWith("image/")) return;
-    setFile(f);
+  const takeFiles = useCallback((incoming: FileList | File[] | null | undefined) => {
+    const images = Array.from(incoming ?? []).filter((file) => file.type.startsWith("image/"));
+    if (images.length === 0) return;
+    setFiles((current) => {
+      const seen = new Set(current.map((file) => `${file.name}:${file.size}:${file.lastModified}`));
+      const next = [...current];
+      for (const file of images) {
+        const key = `${file.name}:${file.size}:${file.lastModified}`;
+        if (!seen.has(key)) {
+          next.push(file);
+          seen.add(key);
+        }
+      }
+      return next.slice(0, MAX_REFERENCE_IMAGES);
+    });
     setRefMode("upload");
   }, []);
   useEffect(() => {
-    if (!file) {
-      setPreview(null);
-      return;
-    }
-    const url = URL.createObjectURL(file);
-    setPreview(url);
-    return () => URL.revokeObjectURL(url);
-  }, [file]);
+    const urls = files.map((file) => URL.createObjectURL(file));
+    setPreviews(urls);
+    return () => urls.forEach((url) => URL.revokeObjectURL(url));
+  }, [files]);
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      const item = Array.from(e.clipboardData?.items ?? []).find((i) => i.type.startsWith("image/"));
-      if (item) takeFile(item.getAsFile());
+      const pasted = Array.from(e.clipboardData?.items ?? [])
+        .filter((item) => item.type.startsWith("image/"))
+        .map((item) => item.getAsFile())
+        .filter((file): file is File => file !== null);
+      takeFiles(pasted);
     };
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
-  }, [takeFile]);
+  }, [takeFiles]);
 
   // ── keyboard ──────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -135,7 +147,7 @@ export function Composer({ info, onClose, onCreated }: { info: ServerInfo | null
   }, [onClose, submitting]);
 
   // ── validity + summary ────────────────────────────────────────────────────
-  const effectiveRef: RefMode = refMode === "upload" && !file ? "none" : refMode;
+  const effectiveRef: RefMode = refMode === "upload" && files.length === 0 ? "none" : refMode;
   const blockers: string[] = [];
   if (!info?.generation) blockers.push("Generation is disabled on this server.");
   if (info && !cap.llm) blockers.push("No LLM key is configured — set OPENAI_API_KEY or GEMINI_API_KEY in the repo's .env.");
@@ -146,14 +158,14 @@ export function Composer({ info, onClose, onCreated }: { info: ServerInfo | null
   const summary = useMemo(() => {
     const bits: string[] = [];
     bits.push(pipeline.oneShot ? "One-shot draft" : "Part by part");
-    bits.push(effectiveRef === "upload" ? "from your reference" : effectiveRef === "generate" ? "with a generated reference" : "text only");
+    bits.push(effectiveRef === "upload" ? `from ${files.length} reference ${files.length === 1 ? "image" : "images"}` : effectiveRef === "generate" ? "with a generated reference" : "text only");
     if (!pipeline.oneShot && pipeline.contextRenders) bits.push("3D feedback");
     if (!pipeline.oneShot && pipeline.assembly) bits.push("assembly mates");
     bits.push(pipeline.maxSteps > 0 ? `${pipeline.maxSteps} refine ${pipeline.maxSteps === 1 ? "cycle" : "cycles"}` : "no refine");
     if (pipeline.paint) bits.push("materials");
     if (pipeline.motion) bits.push(pipeline.motionUrdf ? "articulation with URDF" : "articulation");
     return bits.join(" · ");
-  }, [pipeline, effectiveRef]);
+  }, [pipeline, effectiveRef, files.length]);
 
   const submit = async () => {
     if (disabled) return;
@@ -171,7 +183,9 @@ export function Composer({ info, onClose, onCreated }: { info: ServerInfo | null
         motion: pipeline.motion,
         motionUrdf: pipeline.motion && pipeline.motionUrdf,
       };
-      if (effectiveRef === "upload" && file) body.imagePath = (await api.upload(file)).path;
+      if (effectiveRef === "upload" && files.length > 0) {
+        body.imagePaths = (await Promise.all(files.map((file) => api.upload(file)))).map((upload) => upload.path);
+      }
       else if (effectiveRef === "none") body.noImage = true;
       const refine = agentModel.trim() || model.trim();
       const draft = scadModel.trim() || model.trim();
@@ -199,7 +213,7 @@ export function Composer({ info, onClose, onCreated }: { info: ServerInfo | null
         onDrop={(e) => {
           e.preventDefault();
           setDragOver(false);
-          takeFile(e.dataTransfer.files?.[0]);
+          takeFiles(e.dataTransfer.files);
         }}
       >
         <div className="flex items-center justify-between px-6 pb-2 pt-5">
@@ -225,26 +239,51 @@ export function Composer({ info, onClose, onCreated }: { info: ServerInfo | null
           <div>
             <Label>Reference</Label>
             <div className={cx("grid grid-cols-3 gap-2 rounded-xl transition-shadow", dragOver && "ring-[3px] ring-accent/30")}>
-              {file && preview ? (
-                <div className="col-span-3 flex items-center gap-3 rounded-xl bg-elevated p-2">
-                  <img src={preview} alt="" className="size-16 shrink-0 rounded-lg object-cover" />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-[13px] text-ink">{file.name}</div>
-                    <div className="text-[11.5px] text-faint">The run reconstructs this image.</div>
+              {files.length > 0 && previews.length === files.length ? (
+                <div className="col-span-3 rounded-xl bg-elevated p-3">
+                  <div className="mb-3 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[13px] font-medium text-ink">
+                        {files.length} reference {files.length === 1 ? "image" : "images"}
+                      </div>
+                      <div className="text-[11.5px] text-faint">The first image is the primary reference.</div>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <Button variant="ghost" size="sm" onClick={() => fileRef.current?.click()} disabled={files.length >= MAX_REFERENCE_IMAGES}>
+                        Add images
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setFiles([]);
+                          setRefMode(cap.imageGen ? "generate" : "none");
+                        }}
+                      >
+                        Remove all
+                      </Button>
+                    </div>
                   </div>
-                  <Button variant="ghost" size="sm" onClick={() => fileRef.current?.click()}>
-                    Replace
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      setFile(null);
-                      setRefMode(cap.imageGen ? "generate" : "none");
-                    }}
-                  >
-                    Remove
-                  </Button>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {files.map((file, index) => (
+                      <div key={`${file.name}:${file.size}:${file.lastModified}`} className="group relative min-w-0 overflow-hidden rounded-lg bg-surface">
+                        <img src={previews[index]} alt="" className="aspect-square w-full object-cover" />
+                        <button
+                          type="button"
+                          onClick={() => setFiles((current) => current.filter((_, currentIndex) => currentIndex !== index))}
+                          aria-label={`Remove ${file.name}`}
+                          className="absolute right-1 top-1 grid size-6 place-items-center rounded-full bg-black/60 text-white opacity-0 transition-opacity hover:bg-black/75 focus:opacity-100 group-hover:opacity-100"
+                        >
+                          <X size={13} />
+                        </button>
+                        <div className="px-2 py-1.5">
+                          <div className="truncate text-[11.5px] text-ink">{file.name}</div>
+                          <div className="text-[10.5px] text-faint">{index === 0 ? "Primary" : `View ${index + 1}`}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-2 text-[10.5px] text-faint">Up to {MAX_REFERENCE_IMAGES} images. Drop, paste, or choose more.</div>
                 </div>
               ) : (
                 <>
@@ -253,7 +292,17 @@ export function Composer({ info, onClose, onCreated }: { info: ServerInfo | null
                   <RefChoice active={effectiveRef === "none"} onClick={() => setRefMode("none")} icon={<Cube size={18} />} title="None" hint="From the prompt alone" />
                 </>
               )}
-              <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(e) => takeFile(e.target.files?.[0])} />
+              <input
+                ref={fileRef}
+                type="file"
+                multiple
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={(e) => {
+                  takeFiles(e.target.files);
+                  e.currentTarget.value = "";
+                }}
+              />
             </div>
           </div>
 
@@ -347,7 +396,7 @@ export function Composer({ info, onClose, onCreated }: { info: ServerInfo | null
               Cancel
             </Button>
             <Button variant="primary" onClick={() => void submit()} disabled={disabled} title="⌘ Enter" icon={<Sparkle size={14} weight="fill" />}>
-              {submitting ? (file && effectiveRef === "upload" ? "Uploading…" : "Starting…") : "Generate"}
+              {submitting ? (files.length > 0 && effectiveRef === "upload" ? "Uploading…" : "Starting…") : "Generate"}
             </Button>
           </div>
         </div>

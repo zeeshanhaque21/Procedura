@@ -96,7 +96,7 @@ src/
 | route | purpose |
 | --- | --- |
 | `POST /api/upload` | multipart `file` (png/jpeg/webp) → `{path}` for a reference image |
-| `POST /api/generate` | start a run: `{prompt, imagePath?, noImage?, oneShot?, contextRenders?, assembly?, paint?, motion?, motionUrdf?, maxSteps?, agentModel?, scadModel?, imageModel?}` |
+| `POST /api/generate` | start a run: `{prompt, imagePaths?, noImage?, oneShot?, contextRenders?, assembly?, paint?, motion?, motionUrdf?, maxSteps?, agentModel?, scadModel?, imageModel?}`. `imagePaths` accepts up to 8 uploaded references; the first is primary. |
 | `GET /api/jobs` · `/api/job?id=` · `POST /api/jobs/cancel?id=` · `GET /api/jobs/stream?id=` | job list, detail, cancel, SSE (`log` / `status` / `progress`) |
 | `GET /api/info` · `/api/runs` · `/api/run?id=` · `/api/trajectory?id=` · `/api/ls?id=&sub=` · `/api/file?path=[&download=1]` | inspector + artifact serving |
 | `GET /api/params` · `/api/parts` · `POST /api/customize` · `/api/csg` | parametric customizer |

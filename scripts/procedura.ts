@@ -24,7 +24,7 @@ interface Args {
   agentModel?: string;
   scadModel?: string;
   imageModel?: string;
-  image?: string;
+  images: string[];
   noImage: boolean;
   redo: boolean;
   oneShot: boolean;
@@ -57,7 +57,7 @@ interface Args {
 function parseArgs(argv: string[]): Args {
   // incremental is the DEFAULT draft mode — --one-shot opts out. The one-shot
   // path emits the whole model in a single call and has no plan stage.
-  const args: Args = { outputDir: "", noImage: false, redo: false, oneShot: false,
+  const args: Args = { outputDir: "", images: [], noImage: false, redo: false, oneShot: false,
     incremental: true, contextRenders: false, assembly: false, noRefine: false,
     exportStl: false, paint: false, motion: false };
   for (let i = 0; i < argv.length; i++) {
@@ -69,7 +69,7 @@ function parseArgs(argv: string[]): Args {
     if (a === "--agent-model")                { args.agentModel = argv[++i]!; continue; }
     if (a === "--scad-model")                 { args.scadModel = argv[++i]!; continue; }
     if (a === "--image-model")                { args.imageModel = argv[++i]!; continue; }
-    if (a === "--image")                      { args.image = argv[++i]!; continue; }
+    if (a === "--image")                      { args.images.push(argv[++i]!); continue; }
     if (a === "--no-image")                   { args.noImage = true; continue; }
     if (a === "--redo")                       { args.redo = true; continue; }
     if (a === "--local-staging")              { args.staging = "always"; continue; }
@@ -115,8 +115,8 @@ function parseArgs(argv: string[]): Args {
   }
   // Both of these would otherwise fail deep inside a stage, minutes in, with a
   // message about something else.
-  if (args.noImage && args.image !== undefined) {
-    console.error(`--no-image and --image PATH are contradictory: one says use no reference, the other supplies one`);
+  if (args.noImage && args.images.length > 0) {
+    console.error(`--no-image and --image PATH are contradictory: one says use no reference, the other supplies one or more`);
     process.exit(2);
   }
   if (args.oneShot && args.incremental) {
@@ -134,7 +134,7 @@ function parseArgs(argv: string[]): Args {
   // No reference, and no way to make one. Rather than refuse, run text-only —
   // that is the default configuration, and it is a real mode, not a degraded
   // one. Say so out loud, because a reference changes what the run is doing.
-  const haveImage = args.image !== undefined
+  const haveImage = args.images.length > 0
     || (!args.redo && existsSync(join(resolvePath(args.outputDir), "image.png")));
   if (!args.noImage && !haveImage && !imageGenAvailable(args.imageModel)) {
     if (args.incremental) {
@@ -164,8 +164,8 @@ Usage:
 Options:
   --prompt TEXT          free-text prompt (alternative: --prompt-file)
   --prompt-file PATH     read prompt from a UTF-8 file
-  --image PATH           reconstruct THIS image. Raises fidelity a lot — the
-                         best-quality runs all supply one.
+  --image PATH           reconstruct from this reference image. Repeat the flag
+                         to supply multiple views; the first image is primary.
   --no-image             TEXT ONLY: no reference image anywhere in the run. This
                          is the DEFAULT when none is supplied and image
                          generation is off; the flag states it explicitly.
@@ -309,7 +309,7 @@ try {
     outputDir: staging.workDir,
   ...(prompt !== undefined ? { text: prompt } : {}),
   ...(args.maxSteps !== undefined ? { maxSteps: args.maxSteps } : {}),
-  ...(args.image !== undefined ? { inputImage: args.image } : {}),
+  ...(args.images.length > 0 ? { inputImages: args.images } : {}),
   ...(args.noImage ? { textOnly: true } : {}),
   ...(args.agentModel !== undefined ? { agentModel: args.agentModel } : {}),
   ...(args.scadModel !== undefined ? { scadModel: args.scadModel } : {}),

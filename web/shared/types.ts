@@ -511,7 +511,9 @@ export interface JobOptions {
   agentModel?: string;
   scadModel?: string;
   imageModel?: string;
-  /** Root-relative path of an uploaded reference image (from /api/upload). */
+  /** Root-relative paths of uploaded reference images (from /api/upload). The first is primary. */
+  imagePaths?: string[];
+  /** Legacy single-image form. Prefer imagePaths. */
   imagePath?: string;
   /** Text-only: no reference image anywhere in the run. */
   noImage?: boolean;
@@ -581,7 +583,7 @@ export interface JobDetail extends JobRecord {
 export type GenerateRequest = { prompt: string } & JobOptions;
 
 export interface UploadResponse {
-  /** Root-relative path, to pass back as JobOptions.imagePath. */
+  /** Root-relative path, to pass back in JobOptions.imagePaths. */
   path: string;
   bytes: number;
 }
